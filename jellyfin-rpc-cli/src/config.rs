@@ -1,4 +1,5 @@
 use crate::mdl::{self, fetcher, Fetcher, MdlConfig};
+use crate::watch::WatchConfig;
 use jellyfin_rpc::{Button, DisplayFormat, MediaType, StatusType};
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ pub struct Config {
     pub images: Images,
     /// MyDramaList profile card, if configured and valid.
     pub mdl: Option<MdlConfig>,
+    /// "Watch with me" button, if configured and valid.
+    pub watch_together: Option<WatchConfig>,
 }
 
 /// This struct contains every "required" part of the config.
@@ -106,6 +109,16 @@ pub struct ConfigBuilder {
     pub imgur: Option<Imgur>,
     pub images: Option<ImagesBuilder>,
     pub mdl: Option<MdlBuilder>,
+    pub watch_together: Option<WatchBuilder>,
+}
+
+/// `watch_together` section: a button that lets friends join your SyncPlay group.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct WatchBuilder {
+    /// Address of the watch helper, e.g. `http://pi:8098`.
+    pub helper: String,
+    /// The helper's status secret.
+    pub secret: String,
 }
 
 /// `mdl` section: shows a MyDramaList profile card alternating with now-playing.
@@ -331,6 +344,7 @@ impl ConfigBuilder {
             imgur: None,
             images: None,
             mdl: None,
+            watch_together: None,
         }
     }
 
@@ -547,6 +561,11 @@ impl ConfigBuilder {
                 corner_radius: image_corner_radius,
             },
             mdl: self.mdl.and_then(|mdl| mdl.build(config_path)),
+            watch_together: self.watch_together.and_then(|watch| {
+                WatchConfig::new(&watch.helper, &watch.secret)
+                    .map_err(|reason| warn!("{}; \"Watch with me\" button disabled", reason))
+                    .ok()
+            }),
         }
     }
 }

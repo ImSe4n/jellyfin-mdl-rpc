@@ -45,7 +45,7 @@ fn profile_card_reuses_media_image_time_bar_and_paused_badge() {
         .small_text("Paused");
     let media_timestamps = Timestamps::new().start(100).end(200);
 
-    let activity = Client::profile_card_activity(&card, media_assets, media_timestamps);
+    let activity = Client::profile_card_activity(&card, media_assets, media_timestamps, None);
     let json = serde_json::to_value(&activity).unwrap();
 
     assert_eq!(json["details"], "MyDramaList · ExampleUser");
@@ -354,4 +354,75 @@ fn lead_button_fills_the_first_dynamic_slot_of_custom_buttons() {
     assert_eq!(button_names("Go Ahead", Some(custom)), ["My site", "View on MDL"]);
     assert_eq!(button_names("Go Ahead", Some(vec![site])), ["My site"]);
     assert!(button_names("Go Ahead", Some(vec![])).is_empty());
+}
+
+fn named_button(name: &str) -> crate::Button {
+    crate::Button::new(name.to_string(), "https://example.com".to_string())
+}
+
+fn watch_party(guests: u32) -> crate::WatchParty {
+    crate::WatchParty {
+        button: named_button("Watch with me"),
+        guests,
+    }
+}
+
+#[test]
+fn watch_party_button_is_first_and_leaves_room_for_one_more() {
+    let mut client = {
+        let mut builder = ClientBuilder::new();
+        builder.api_key("k").username("test").url("http://127.0.0.1");
+        builder.build().unwrap()
+    };
+    client.session = Some(session(serde_json::json!({
+        "Name": "Movie", "Type": "Movie", "Id": "1",
+        "ExternalUrls": [
+            { "Name": "IMDb", "Url": "https://example.com/imdb" },
+            { "Name": "TMDB", "Url": "https://example.com/tmdb" }
+        ]
+    })));
+    let names = |client: &crate::Client| -> Vec<String> {
+        let buttons = client.get_buttons().unwrap_or_default();
+        buttons.into_iter().map(|button| button.name).collect()
+    };
+
+    client.set_watch_party(Some(watch_party(0)));
+    assert_eq!(names(&client), ["Watch with me", "IMDb"]);
+    client.set_watch_party(None);
+    assert_eq!(names(&client), ["IMDb", "TMDB"]);
+}
+
+#[test]
+fn watch_party_button_is_first_on_profile_cards_too() {
+    use discord_rich_presence::activity::{Assets, Timestamps};
+
+    let card = crate::ProfileCard {
+        details: "details".to_string(),
+        state: "state".to_string(),
+        image_text: None,
+        buttons: vec![named_button("View on MDL"), named_button("MDL Profile")],
+    };
+    let party = watch_party(0);
+    let activity = crate::Client::profile_card_activity(
+        &card,
+        Assets::new(),
+        Timestamps::new(),
+        Some(&party),
+    );
+    let json = serde_json::to_value(&activity).unwrap();
+    assert_eq!(json["buttons"].as_array().unwrap().len(), 2);
+    assert_eq!(json["buttons"][0]["label"], "Watch with me");
+    assert_eq!(json["buttons"][1]["label"], "View on MDL");
+}
+
+#[test]
+fn friends_are_counted_within_discords_length_limit() {
+    use crate::with_friends;
+
+    assert_eq!(with_friends("S01 - E07", 0), "S01 - E07");
+    assert_eq!(with_friends("S01 - E07", 1), "S01 - E07 · with 1 friend");
+    assert_eq!(with_friends("S01 - E07", 3), "S01 - E07 · with 3 friends");
+    let long = with_friends(&"비".repeat(128), 2);
+    assert_eq!(long.chars().count(), 128);
+    assert!(long.ends_with(" · with 2 friends"));
 }
