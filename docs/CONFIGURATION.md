@@ -54,7 +54,7 @@ That's enough to get a working now-playing status. Optional Jellyfin keys:
 | `append_prefix` | `false` | Pads numbers: `S01E03`. |
 | `add_divider` | `false` | Adds a dash: `S1 - E3`. |
 | `music` / `movies` / `episodes` | | `display` (e.g. `["genres"]`) and `separator` control the extra info line. |
-| `blacklist` | | `media_types` (`music`, `movie`, `episode`, `livetv`, `book`, `audiobook`) and `libraries` (library names) to never show. **Leave it out entirely** if you don't want to hide anything. |
+| `blacklist` | | `media_types` (`music`, `movie`, `episode`, `livetv`, `book`, `audiobook`) and `libraries` (library names) to never show. **Leave it out entirely** if you don't want to hide anything. If `libraries` is set but Jellyfin can't list its libraries, nothing is shown until it can. |
 
 The upstream [setup wiki](https://github.com/Radiicall/jellyfin-rpc/wiki/Setup)
 covers the display templates in more detail.
@@ -175,6 +175,10 @@ In JSON, Windows backslashes have to be doubled (`\\`). Forward slashes
 fetching too often could get you blocked. Your stats don't change by the minute, so
 the default of 6 hours is plenty.
 
+A failed fetch doesn't wait that long. It's retried after 5 minutes, then 15, then
+30, and every 30 minutes from then on, but never later than `refresh_hours`. The log
+says how long the wait is. After a fetch succeeds, the normal schedule resumes.
+
 To turn the MDL cards off, delete the whole `mdl` section.
 
 ## 5. A complete example
@@ -228,7 +232,7 @@ Then play something on Jellyfin and wait one `switch_seconds`.
 | `MyDramaList fetcher not found at ...` | You left out `python` and `script`, but there's no `mdl_fetch.exe` next to `jellyfin-rpc`. From source, set `python` and `script`. With the installer, reinstall. |
 | `set both mdl.python and mdl.script, or neither` | Only one of the two is set. |
 | `mdl_fetch failed: No module named 'curl_cffi'` | `curl_cffi` is installed for a different Python than the one in `python`. Run `<your python path> -m pip install curl_cffi`. |
-| `mdl_fetch failed: unexpected page title "Just a moment..."` | Cloudflare blocked the request. Update `curl_cffi` (`pip install -U curl_cffi`) and try again later. Don't lower `refresh_hours` to retry faster. |
+| `mdl_fetch failed: unexpected page title "Just a moment..."` | Cloudflare blocked the request. Update `curl_cffi` (`pip install -U curl_cffi`) and try again later. Failed fetches are already retried after 5, 15 and then every 30 minutes, so don't lower `refresh_hours` to retry faster. |
 | `mdl_fetch failed: unexpected page title ...` (anything else) | The profile is private, the username is wrong, or MDL changed its page layout. Check step 4a. |
 | `GET ... returned HTTP <code>` | MDL returned an error page. A 404 usually means the username doesn't exist; a 403 or 503 is usually Cloudflare (see above). |
 | `No MyDramaList stats at ...` | The fetch hasn't succeeded yet, or `stats_file` points to a different file than the one being written. Only the now-playing card shows until it's fixed. |

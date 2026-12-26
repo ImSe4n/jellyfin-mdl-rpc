@@ -6,7 +6,8 @@ pub enum JfError {
     /// MediaType returned from jellyfin is of type None,
     /// this should be reported on github
     UnrecognizedMediaType,
-    /// Content is in blacklist
+    /// Content is in blacklist. No longer returned: `Client::set_activity()` returns an
+    /// empty string for blacklisted content instead.
     ContentBlacklist,
     MissingRequiredValues,
     NoImage,

@@ -2,6 +2,7 @@
 //! with the now-playing card. Each card builder returns `None` when it has nothing
 //! worth showing, and that card is skipped.
 
+use super::TitleRating;
 use jellyfin_rpc::{Button, ProfileCard};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -28,18 +29,7 @@ pub struct MdlStats {
     #[serde(default)]
     pub movie_time: Option<String>,
     #[serde(default)]
-    pub mean_score: Option<f64>,
-    #[serde(default)]
-    pub top_rated: Option<TopRated>,
-    #[serde(default)]
     pub countries: BTreeMap<String, u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct TopRated {
-    pub score: f64,
-    /// Every title tied for the top score.
-    pub titles: Vec<String>,
 }
 
 pub fn load_stats(path: &str) -> Result<MdlStats, Box<dyn std::error::Error>> {
@@ -47,12 +37,16 @@ pub fn load_stats(path: &str) -> Result<MdlStats, Box<dyn std::error::Error>> {
     Ok(serde_json::from_str(&data)?)
 }
 
-/// Every card worth showing right now, in rotation order.
-pub fn profile_cards(stats: &MdlStats) -> Vec<ProfileCard> {
+/// Every card worth showing right now, in rotation order. `playing` is the MDL entry
+/// for what is playing; until it has been found there are no cards.
+pub fn profile_cards(stats: &MdlStats, playing: Option<&TitleRating>) -> Vec<ProfileCard> {
+    let Some(playing) = playing else {
+        return Vec::new();
+    };
     [
         Some(overview_card(stats)),
         watch_time_card(stats),
-        ratings_card(stats),
+        now_playing_card(stats, playing),
         countries_card(stats),
     ]
     .into_iter()
@@ -66,15 +60,33 @@ fn card(
     state: String,
     image_text: Option<String>,
 ) -> ProfileCard {
+    card_with_buttons(
+        details,
+        state,
+        image_text,
+        vec![
+            profile_button(stats),
+            Button::new("Watchlist".to_string(), stats.list_url.clone()),
+        ],
+    )
+}
+
+fn card_with_buttons(
+    details: String,
+    state: String,
+    image_text: Option<String>,
+    buttons: Vec<Button>,
+) -> ProfileCard {
     ProfileCard {
         details: clip(details),
         state: clip(state),
         image_text: image_text.map(clip),
-        buttons: vec![
-            Button::new("MDL Profile".to_string(), stats.profile_url.clone()),
-            Button::new("Watchlist".to_string(), stats.list_url.clone()),
-        ],
+        buttons,
     }
+}
+
+fn profile_button(stats: &MdlStats) -> Button {
+    Button::new("MDL Profile".to_string(), stats.profile_url.clone())
 }
 
 fn clip(text: String) -> String {
@@ -112,17 +124,22 @@ fn watch_time_card(stats: &MdlStats) -> Option<ProfileCard> {
     ))
 }
 
-fn ratings_card(stats: &MdlStats) -> Option<ProfileCard> {
-    let mean = stats.mean_score?;
-    let top = stats.top_rated.as_ref()?;
-    let state = match top.titles.split_first() {
-        Some((first, [])) => format!("Top rated ({:.1}/10): {first}", top.score),
-        Some((first, rest)) => {
-            format!("Top rated ({:.1}/10): {first} +{} more", top.score, rest.len())
-        }
-        None => return None,
-    };
-    Some(card(stats, format!("Average rating {mean:.1}/10"), state, None))
+/// The MDL rating of what is playing; skipped while the title has no rating yet.
+fn now_playing_card(stats: &MdlStats, playing: &TitleRating) -> Option<ProfileCard> {
+    let score = playing.score?;
+    let mut state = format!("{} · {}", playing.kind, playing.year);
+    if let Some(rank) = playing.rank {
+        state.push_str(&format!(" · Ranked #{rank}"));
+    }
+    Some(card_with_buttons(
+        format!("{} · {score:.1}/10 on MDL", playing.title),
+        state,
+        None,
+        vec![
+            Button::new("View on MDL".to_string(), playing.url.clone()),
+            profile_button(stats),
+        ],
+    ))
 }
 
 fn countries_card(stats: &MdlStats) -> Option<ProfileCard> {
@@ -157,15 +174,21 @@ mod tests {
             shows: 42,
             movies: 2,
             movie_time: Some("3h 57m".to_string()),
-            mean_score: Some(8.98),
-            top_rated: Some(TopRated {
-                score: 10.0,
-                titles: vec!["Go Ahead".to_string(), "Queen of Tears".to_string()],
-            }),
             countries: BTreeMap::from([
                 ("China".to_string(), 11),
                 ("South Korea".to_string(), 32),
             ]),
+        }
+    }
+
+    fn playing() -> TitleRating {
+        TitleRating {
+            title: "Twenty Five Twenty One".to_string(),
+            url: "https://mydramalist.com/695149-twenty-five-twenty-one".to_string(),
+            kind: "Korean Drama".to_string(),
+            year: 2022,
+            score: Some(8.8),
+            rank: Some(183),
         }
     }
 
@@ -183,7 +206,7 @@ mod tests {
 
     #[test]
     fn all_cards_in_rotation_order() {
-        let details: Vec<String> = profile_cards(&stats())
+        let details: Vec<String> = profile_cards(&stats(), Some(&playing()))
             .into_iter()
             .map(|card| card.details)
             .collect();
@@ -192,7 +215,7 @@ mod tests {
             [
                 "MyDramaList · ExampleUser",
                 "Watched 28d 10h 28m of dramas",
-                "Average rating 9.0/10",
+                "Twenty Five Twenty One · 8.8/10 on MDL",
                 "Completed by country",
             ]
         );
@@ -217,22 +240,25 @@ mod tests {
     }
 
     #[test]
-    fn ratings_card_mentions_ties() {
-        let card = ratings_card(&stats()).unwrap();
-        assert_eq!(card.state, "Top rated (10.0/10): Go Ahead +1 more");
+    fn now_playing_card_shows_rating_and_links_the_title() {
+        let card = now_playing_card(&stats(), &playing()).unwrap();
+        assert_eq!(card.details, "Twenty Five Twenty One · 8.8/10 on MDL");
+        assert_eq!(card.state, "Korean Drama · 2022 · Ranked #183");
+        assert_eq!(card.image_text, None);
+        assert_eq!(card.buttons[0].name, "View on MDL");
+        assert_eq!(card.buttons[0].url, playing().url);
+        assert_eq!(card.buttons[1].url, "https://mydramalist.com/profile/ExampleUser");
     }
 
     #[test]
-    fn ratings_card_with_one_top_title() {
-        let card = ratings_card(&MdlStats {
-            top_rated: Some(TopRated {
-                score: 9.5,
-                titles: vec!["Go Ahead".to_string()],
-            }),
-            ..stats()
-        })
-        .unwrap();
-        assert_eq!(card.state, "Top rated (9.5/10): Go Ahead");
+    fn now_playing_card_without_rank() {
+        let card = now_playing_card(&stats(), &TitleRating { rank: None, ..playing() }).unwrap();
+        assert_eq!(card.state, "Korean Drama · 2022");
+    }
+
+    #[test]
+    fn unrated_title_has_no_card() {
+        assert!(now_playing_card(&stats(), &TitleRating { score: None, ..playing() }).is_none());
     }
 
     #[test]
@@ -242,15 +268,18 @@ mod tests {
     }
 
     #[test]
+    fn no_cards_for_titles_not_on_mdl() {
+        assert!(profile_cards(&stats(), None).is_empty());
+    }
+
+    #[test]
     fn cards_without_data_are_skipped() {
         let bare = MdlStats {
             show_time: None,
-            mean_score: None,
-            top_rated: None,
             countries: BTreeMap::new(),
             ..stats()
         };
-        assert_eq!(profile_cards(&bare).len(), 1);
+        assert_eq!(profile_cards(&bare, Some(&playing())).len(), 2);
     }
 
     #[test]
@@ -269,7 +298,6 @@ mod tests {
             "dropped":0,"watching":1,"plan_to_watch":56,"completed":43,"on_hold":0}"#;
         let parsed: MdlStats = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.completed, 43);
-        assert_eq!(parsed.mean_score, None);
         assert!(parsed.countries.is_empty());
     }
 
@@ -282,6 +310,5 @@ mod tests {
             "countries":{"South Korea":32,"China":11}}"#;
         let parsed: MdlStats = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.countries["South Korea"], 32);
-        assert_eq!(parsed.top_rated.unwrap().titles, ["Go Ahead"]);
     }
 }

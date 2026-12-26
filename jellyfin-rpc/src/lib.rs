@@ -12,7 +12,7 @@ use log::{debug, warn};
 use reqwest::header::{HeaderMap, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use url::Url;
 pub use external::image_utils::ImageProcessingOptions;
 
@@ -25,6 +25,11 @@ mod tests;
 pub(crate) type JfResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 pub const VERSION: Option<&'static str> = option_env!("CARGO_PKG_VERSION");
+
+/// How long a fetched list of hidden libraries is used before it is fetched again.
+const LIBRARIES_TTL: Duration = Duration::from_secs(3600);
+/// How long to wait after a failed refresh of an already loaded list.
+const LIBRARIES_RETRY: Duration = Duration::from_secs(60);
 
 /// Client used to interact with jellyfin and discord
 pub struct Client {
@@ -45,7 +50,8 @@ pub struct Client {
     process_images: bool,
     image_processing_options: external::image_utils::ImageProcessingOptions,
     large_image_text: String,
-    profile_card: Option<ProfileCard>,
+    /// Kept with the title it was made for, so it can't appear on any other.
+    profile_card: Option<(NowPlaying, ProfileCard)>,
     /// When the current paused/untimed stretch began, keyed by item and state, so the
     /// elapsed counter keeps running across card switches instead of restarting.
     untimed_since: Option<(String, i64)>,
@@ -64,6 +70,39 @@ pub struct ProfileCard {
     pub image_text: Option<String>,
     /// Discord shows at most two buttons; any extra are ignored.
     pub buttons: Vec<Button>,
+}
+
+/// The show or movie being played, for looking it up on other sites.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NowPlaying {
+    /// Series name for episodes, the item's name for movies.
+    pub title: String,
+    /// For episodes this is the year the episode aired.
+    pub year: Option<i64>,
+}
+
+impl NowPlaying {
+    pub(crate) fn from_item(item: &NowPlayingItem) -> Option<Self> {
+        let title = match item.media_type {
+            MediaType::Episode => item.series_name.clone()?,
+            MediaType::Movie => item.name.clone(),
+            _ => return None,
+        };
+        Some(Self {
+            title,
+            year: item.production_year,
+        })
+    }
+}
+
+/// The card, if it was made for `item`.
+pub(crate) fn card_for_item<'a>(
+    card: Option<&'a (NowPlaying, ProfileCard)>,
+    item: &NowPlayingItem,
+) -> Option<&'a ProfileCard> {
+    let playing = NowPlaying::from_item(item)?;
+    card.filter(|(title, _)| *title == playing)
+        .map(|(_, card)| card)
 }
 
 impl Client {
@@ -109,14 +148,23 @@ impl Client {
     }
 
     /// Sets (or with `None`, removes) a card to show instead of the media activity.
+    /// The card only shows while the title it is paired with is playing.
     ///
     /// `set_activity()` still returns the media's `details | state` string while the
     /// card is shown, so callers can keep tracking what is playing.
-    pub fn set_profile_card(&mut self, card: Option<ProfileCard>) {
+    pub fn set_profile_card(&mut self, card: Option<(NowPlaying, ProfileCard)>) {
         self.profile_card = card;
     }
 
+    /// The show or movie found by the last `set_activity()`, if it is one.
+    pub fn now_playing(&self) -> Option<NowPlaying> {
+        NowPlaying::from_item(&self.session.as_ref()?.now_playing_item)
+    }
+
     /// Gathers information from jellyfin about what is being played and displays it according to the options supplied to the builder.
+    ///
+    /// Returns an empty string when nothing is playing or the title is blacklisted; the
+    /// caller should then call `clear_activity()`.
     ///
     /// # Example
     /// ```no_run
@@ -141,25 +189,23 @@ impl Client {
             BlacklistedLibraries::Uninitialized => {
                 self.reload_blacklist();
             }
-            BlacklistedLibraries::Initialized(_, init_time) => {
-                if SystemTime::now()
-                    .duration_since(*init_time)
-                    .map(|passed| passed.as_secs() > 3600)
-                    .unwrap_or(false)
-                {
+            BlacklistedLibraries::Initialized(_, refresh_at) => {
+                if SystemTime::now() >= *refresh_at {
                     debug!("reloading blacklist after cache expiration");
                     self.reload_blacklist();
                 }
             }
         }
 
+        // Dropping a hidden session makes it read as "nothing playing", so the caller
+        // clears the status and `now_playing()` can't start a lookup for it.
+        if self.hide_blacklisted()? {
+            return Ok(String::new());
+        }
+
         if let Some(session) = &self.session {
             if session.now_playing_item.media_type == MediaType::None {
                 return Err(Box::new(JfError::UnrecognizedMediaType));
-            }
-
-            if self.check_blacklist()? {
-                return Err(Box::new(JfError::ContentBlacklist));
             }
 
             let mut activity = Activity::new();
@@ -285,10 +331,10 @@ impl Client {
             let status_display_type = self.get_status_display_type();
 
             // The profile card keeps the media's image, time bar and paused badge.
-            let profile_activity = self
-                .profile_card
-                .as_ref()
-                .map(|card| Self::profile_card_activity(card, assets.clone(), timestamps.clone()));
+            let profile_activity =
+                card_for_item(self.profile_card.as_ref(), &session.now_playing_item).map(|card| {
+                    Self::profile_card_activity(card, assets.clone(), timestamps.clone())
+                });
 
             activity = activity
                 .timestamps(timestamps)
@@ -850,6 +896,15 @@ impl Client {
         }
     }
 
+    /// Drops the current session if it is blacklisted, returning whether it did.
+    fn hide_blacklisted(&mut self) -> JfResult<bool> {
+        if self.session.is_none() || !self.check_blacklist()? {
+            return Ok(false);
+        }
+        self.session = None;
+        Ok(true)
+    }
+
     fn check_blacklist(&self) -> JfResult<bool> {
         let session = self.session.as_ref().unwrap();
 
@@ -889,11 +944,23 @@ impl Client {
 
     /// Reload the library list from Jellyfin and filter out the user-provided blacklisted libraries
     fn reload_blacklist(&mut self) {
-        self.blacklist.libraries = match self.fetch_blacklist() {
-            Ok(blacklist) => BlacklistedLibraries::Initialized(blacklist, SystemTime::now()),
+        match self.fetch_blacklist() {
+            Ok(blacklist) => {
+                self.blacklist.libraries =
+                    BlacklistedLibraries::Initialized(blacklist, SystemTime::now() + LIBRARIES_TTL)
+            }
             Err(err) => {
-                warn!("Failed to intialize blacklist: {}", err);
-                BlacklistedLibraries::Uninitialized
+                // A list that was loaded before is better than none, so keep it.
+                if let BlacklistedLibraries::Initialized(_, refresh_at) =
+                    &mut self.blacklist.libraries
+                {
+                    warn!("Failed to refresh hidden libraries, keeping the previous list: {}", err);
+                    *refresh_at = SystemTime::now() + LIBRARIES_RETRY;
+                } else if self.blacklist.libraries_names.is_empty() {
+                    warn!("Failed to load the library list: {}", err);
+                } else {
+                    warn!("Failed to load hidden libraries, hiding all titles until it works: {}", err);
+                }
             }
         }
     }
@@ -1044,13 +1111,14 @@ struct Blacklist {
 
 enum BlacklistedLibraries {
     Uninitialized,
+    /// The hidden libraries and when to fetch them again.
     Initialized(Vec<VirtualFolder>, SystemTime),
 }
 
 impl Blacklist {
     /// Check whether a [NowPlayingItem] is in a blacklisted library
     fn check_item(&self, playing_item: &NowPlayingItem) -> bool {
-        debug!("Checking if an item is blacklisted: {}", playing_item.name);
+        debug!("Checking if an item is blacklisted");
         self.check_path(playing_item.path.as_ref().unwrap_or(&String::new()))
     }
 
@@ -1058,7 +1126,7 @@ impl Blacklist {
     fn check_path(&self, item_path: &str) -> bool {
         match &self.libraries {
             BlacklistedLibraries::Initialized(libraries, _) => {
-                debug!("Checking path: {}", item_path);
+                debug!("Checking blacklisted library paths");
                 libraries.iter().any(|blacklisted_mf| {
                     blacklisted_mf.locations.iter().any(|physical_folder| {
                         debug!("BL path: {}", physical_folder);
@@ -1066,7 +1134,8 @@ impl Blacklist {
                     })
                 })
             }
-            BlacklistedLibraries::Uninitialized => false,
+            // Without the list any item could be in a hidden library, so hide them all.
+            BlacklistedLibraries::Uninitialized => !self.libraries_names.is_empty(),
         }
     }
 }

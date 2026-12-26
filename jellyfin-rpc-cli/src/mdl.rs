@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 mod cards;
 pub mod fetcher;
+mod lookup;
 pub use cards::{load_stats, profile_cards};
 pub use fetcher::Fetcher;
+pub use lookup::{Lookups, TitleRating};
 
 /// Presence is pushed every loop tick anyway, so this only guards against a card
 /// flickering past before anyone can read it.
@@ -19,6 +21,8 @@ pub const DEFAULT_SWITCH_SECONDS: u64 = 30;
 /// MDL is behind Cloudflare; fetching rarely keeps us well clear of any blocking.
 pub const MIN_REFRESH_HOURS: f64 = 0.5;
 pub const DEFAULT_REFRESH_HOURS: f64 = 6.0;
+/// Waits after the first, second and later failed fetches in a row.
+const RETRY_MINUTES: [u64; 3] = [5, 15, 30];
 
 /// Resolved `mdl` section of the config.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,24 +87,44 @@ pub fn card_for_step(step: usize, card_count: usize) -> Option<usize> {
 }
 
 /// Runs `mdl_fetch.py` now and then every `refresh_interval`, on a background thread
-/// so a slow fetch never delays presence updates.
+/// so a slow fetch never delays presence updates. Failed fetches are retried sooner.
 pub fn spawn_refresher(config: MdlConfig) {
-    thread::spawn(move || loop {
-        run_fetch(&config);
-        thread::sleep(config.refresh_interval);
+    thread::spawn(move || {
+        let mut failures: u32 = 0;
+        loop {
+            failures = if run_fetch(&config) {
+                0
+            } else {
+                failures.saturating_add(1)
+            };
+            let wait = next_refresh(failures, config.refresh_interval);
+            if failures > 0 {
+                warn!(
+                    "Retrying the MyDramaList fetch in {} minutes",
+                    wait.as_secs() / 60
+                );
+            }
+            thread::sleep(wait);
+        }
     });
 }
 
-fn run_fetch(config: &MdlConfig) {
+/// How long to wait before the next fetch, after `failures` failed fetches in a row.
+/// A retry is never later than the `normal` refresh would have been.
+fn next_refresh(failures: u32, normal: Duration) -> Duration {
+    let minutes = match failures {
+        0 => return normal,
+        1 => RETRY_MINUTES[0],
+        2 => RETRY_MINUTES[1],
+        _ => RETRY_MINUTES[2],
+    };
+    normal.min(Duration::from_secs(minutes * 60))
+}
+
+/// Fetches once and returns whether it succeeded.
+fn run_fetch(config: &MdlConfig) -> bool {
     let mut command = config.fetcher.command();
     command.arg(&config.username).arg(&config.stats_file);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
 
     match command.output() {
         Ok(output) if output.status.success() => {
@@ -108,6 +132,7 @@ fn run_fetch(config: &MdlConfig) {
                 "MyDramaList stats refreshed: {}",
                 String::from_utf8_lossy(&output.stdout).trim()
             );
+            return true;
         }
         Ok(output) => warn!(
             "MyDramaList fetch failed ({}): {}",
@@ -120,6 +145,7 @@ fn run_fetch(config: &MdlConfig) {
             err
         ),
     }
+    false
 }
 
 #[cfg(test)]
@@ -170,6 +196,21 @@ mod tests {
             cards,
             [None, Some(0), Some(1), Some(2), None, Some(0), Some(1), Some(2)]
         );
+    }
+
+    #[test]
+    fn failed_fetches_retry_after_5_15_then_30_minutes() {
+        let normal = Duration::from_secs(6 * 3600);
+        let minutes: Vec<u64> = (0..6)
+            .map(|n| next_refresh(n, normal).as_secs() / 60)
+            .collect();
+        assert_eq!(minutes, [360, 5, 15, 30, 30, 30]);
+    }
+
+    #[test]
+    fn retry_is_never_longer_than_the_normal_interval() {
+        let normal = Duration::from_secs(20 * 60);
+        assert_eq!(next_refresh(3, normal), normal);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use colored::Colorize;
 use config::{get_config_path, get_urls_path, Config};
 use jellyfin_rpc::{Client, DisplayFormat, EpisodeDisplayOptions, ProfileCard, VERSION};
 use log::{debug, error, info, warn};
-use mdl::{MdlConfig, Rotation};
+use mdl::{Lookups, MdlConfig, Rotation, TitleRating};
 use retry::retry_with_index;
 use simple_logger::SimpleLogger;
 use std::{
@@ -224,6 +224,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rotation = mdl_config
         .as_ref()
         .map(|mdl| Rotation::new(mdl.switch_interval));
+    let lookups = mdl_config
+        .as_ref()
+        .map(|mdl| Lookups::new(mdl.fetcher.clone()));
     let mut step = 0;
 
     let mut currently_playing = String::new();
@@ -232,11 +235,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sleep(Duration::from_secs(args.wait_time as u64));
 
         if let (Some(rotation), Some(mdl)) = (rotation.as_mut(), mdl_config.as_ref()) {
+            // Asked every tick so the lookup starts as soon as playback does.
+            let playing = lookups
+                .as_ref()
+                .zip(client.now_playing())
+                .and_then(|(lookups, now_playing)| {
+                    let rating = lookups.rating(&now_playing)?;
+                    Some((now_playing, rating))
+                });
             let next = rotation.update(Instant::now(), !currently_playing.is_empty());
             if next != step {
                 step = next;
                 debug!("Switching to card step {}", step);
-                let card = load_profile_card(mdl, step);
+                let card = playing.and_then(|(now_playing, rating)| {
+                    let card = load_profile_card(mdl, step, Some(&rating))?;
+                    Some((now_playing, card))
+                });
                 client.set_profile_card(card);
             }
         }
@@ -244,9 +258,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match client.set_activity() {
             Ok(activity) => {
                 if activity.is_empty() && !currently_playing.is_empty() {
-                    let _ = client.clear_activity();
-                    info!("Cleared activity");
-                    currently_playing = activity;
+                    // Keep `currently_playing` on failure so the next tick tries again.
+                    match client.clear_activity() {
+                        Ok(()) => {
+                            info!("Cleared activity");
+                            currently_playing = activity;
+                        }
+                        Err(err) => {
+                            warn!("Failed to clear activity: {}", err);
+                            // One attempt only; the next tick clears over the new connection.
+                            if let Err(err) = client.reconnect() {
+                                warn!("Failed to reconnect: {}", err);
+                            }
+                        }
+                    }
                 } else if activity != currently_playing {
                     currently_playing = activity;
 
@@ -254,12 +279,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Err(err) => {
-                // TODO: There has to be a better way to check this..
-                if err.to_string() == "content is blacklisted" {
-                    debug!("{}", err);
-                    continue;
-                }
-
                 error!("{}", err);
                 debug!("{:?}", err);
                 retry_with_index(
@@ -284,13 +303,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Picks the card for this rotation step; `None` shows the now-playing card. Missing
 /// or unreadable stats just mean the now-playing card stays up.
-fn load_profile_card(mdl: &MdlConfig, step: usize) -> Option<ProfileCard> {
+fn load_profile_card(
+    mdl: &MdlConfig,
+    step: usize,
+    playing: Option<&TitleRating>,
+) -> Option<ProfileCard> {
     if step == 0 {
         return None;
     }
     match mdl::load_stats(&mdl.stats_file) {
         Ok(stats) => {
-            let mut cards = mdl::profile_cards(&stats);
+            let mut cards = mdl::profile_cards(&stats, playing);
             let index = mdl::card_for_step(step, cards.len())?;
             Some(cards.swap_remove(index))
         }
