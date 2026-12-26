@@ -243,6 +243,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let rating = lookups.rating(&now_playing)?;
                     Some((now_playing, rating))
                 });
+            client.set_lead_button(
+                playing
+                    .as_ref()
+                    .map(|(now_playing, rating)| (now_playing.clone(), mdl::title_button(rating))),
+            );
             let next = rotation.update(Instant::now(), !currently_playing.is_empty());
             if next != step {
                 step = next;

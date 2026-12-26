@@ -308,3 +308,50 @@ fn profile_card_only_matches_its_own_title() {
     let song = matched(serde_json::json!({ "Name": "Go Ahead", "Type": "Audio", "Id": "3" }));
     assert_eq!(song, None);
 }
+
+/// Button names shown for an episode of "Go Ahead" with IMDb and TMDB links, when the
+/// lead button was made for `lead_title`.
+fn button_names(lead_title: &str, custom: Option<Vec<crate::Button>>) -> Vec<String> {
+    let mut builder = ClientBuilder::new();
+    builder.api_key("k").username("test").url("http://127.0.0.1");
+    if let Some(custom) = custom {
+        builder.buttons(custom);
+    }
+    let mut client = builder.build().unwrap();
+    client.session = Some(session(serde_json::json!({
+        "Name": "Episode 1", "Type": "Episode", "Id": "1",
+        "SeriesName": "Go Ahead", "ProductionYear": 2020,
+        "ExternalUrls": [
+            { "Name": "IMDb", "Url": "https://example.com/imdb" },
+            { "Name": "TMDB", "Url": "https://example.com/tmdb" }
+        ]
+    })));
+    client.set_lead_button(Some((
+        crate::NowPlaying {
+            title: lead_title.to_string(),
+            year: Some(2020),
+        },
+        crate::Button::new("View on MDL".to_string(), "https://example.com/mdl".to_string()),
+    )));
+    let buttons = client.get_buttons().unwrap_or_default();
+    buttons.into_iter().map(|button| button.name).collect()
+}
+
+#[test]
+fn lead_button_comes_before_jellyfin_links() {
+    assert_eq!(button_names("Go Ahead", None), ["View on MDL", "IMDb"]);
+}
+
+#[test]
+fn jellyfin_links_are_used_when_the_lead_button_is_for_another_title() {
+    assert_eq!(button_names("Hidden Love", None), ["IMDb", "TMDB"]);
+}
+
+#[test]
+fn lead_button_fills_the_first_dynamic_slot_of_custom_buttons() {
+    let site = crate::Button::new("My site".to_string(), "https://example.com".to_string());
+    let custom = vec![site.clone(), crate::Button::default()];
+    assert_eq!(button_names("Go Ahead", Some(custom)), ["My site", "View on MDL"]);
+    assert_eq!(button_names("Go Ahead", Some(vec![site])), ["My site"]);
+    assert!(button_names("Go Ahead", Some(vec![])).is_empty());
+}
