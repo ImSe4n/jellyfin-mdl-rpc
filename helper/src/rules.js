@@ -18,6 +18,8 @@ export function isBlocked(rawUrl) {
   if (parts[0] === 'emby' || parts[0] === 'mediabrowser') parts.shift();
   if (parts[0] === 'startup') return true;
   if (parts.some((p) => BLOCKED.has(p))) return true;
+  // Jellyfin shows the full user list to anyone signed in.
+  if (parts[0] === 'users' && (parts.length === 1 || parts[1] === 'public')) return true;
   return parts.includes('users') && parts.some((p) => BLOCKED_UNDER_USERS.has(p));
 }
 

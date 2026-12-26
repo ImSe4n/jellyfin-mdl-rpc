@@ -77,6 +77,17 @@ test('password, Quick Connect and account routes are blocked however they are sp
   assert.equal(h.jf.requests.length, 0);
 });
 
+test('guests cannot list your other users', async (t) => {
+  const { h, cookie } = await joined(t);
+  for (const p of ['/Users', '/users/', '/Users?isHidden=false', '/emby/Users', '/Users/Public']) {
+    assert.equal((await h.req(p, { cookie })).status, 403, p);
+  }
+  for (const p of ['/Users/Me', '/Users/guest-id', '/Users/guest-id/Items/Resume']) {
+    assert.equal((await h.req(p, { cookie })).status, 200, p);
+  }
+  assert.equal(h.jf.requests.length, 3);
+});
+
 test('ordinary names that look similar are not blocked', async (t) => {
   const { h, cookie } = await joined(t);
   for (const p of ['/Items?searchTerm=password', '/Items/1/Images/Primary?tag=quickconnect', '/web/startup.chunk.js', '/Videos/1/a%20b%25.mkv']) {
