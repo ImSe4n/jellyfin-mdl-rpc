@@ -12,7 +12,7 @@ MyDramaList part is optional.
 
 ## What the MDL cards show
 
-The cards rotate in this order while something is playing:
+The cards rotate in this order while you watch a show or movie that is on MDL:
 
 | Card | Example |
 |---|---|
@@ -22,13 +22,11 @@ The cards rotate in this order while something is playing:
 | MDL rating | `Twenty Five Twenty One · 8.8/10 on MDL` / `Korean Drama · 2022 · Ranked #183` |
 | Countries | `Completed by country` / `South Korea: 30 · Japan: 8 · China: 5` |
 
-A card with nothing to show gets skipped. The MDL rating card only shows once the
-playing show or movie is found on MDL by exact title and year (one search per title). The
-MDL cards keep the poster, the time bar, and the paused badge from the media you're
-watching. Hovering the poster shows the media title.
-
-The MDL cards only show while something is playing. When playback stops, your status
-clears like it normally would.
+MDL cards appear only for shows and movies found on MDL by exact title and year (one
+search per title). Music, other titles, and anything still being looked up keep the
+normal card. A card with nothing to show gets skipped. The MDL cards keep the poster,
+the time bar, and the paused badge from the media you're watching. Hovering the poster
+shows the media title. When playback stops, your status clears like it normally would.
 
 ## How it works
 

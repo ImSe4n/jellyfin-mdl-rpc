@@ -239,12 +239,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let playing = lookups
                 .as_ref()
                 .zip(client.now_playing())
-                .and_then(|(lookups, now_playing)| lookups.rating(&now_playing));
+                .and_then(|(lookups, now_playing)| {
+                    let rating = lookups.rating(&now_playing)?;
+                    Some((now_playing, rating))
+                });
             let next = rotation.update(Instant::now(), !currently_playing.is_empty());
             if next != step {
                 step = next;
                 debug!("Switching to card step {}", step);
-                let card = load_profile_card(mdl, step, playing.as_ref());
+                let card = playing.and_then(|(now_playing, rating)| {
+                    let card = load_profile_card(mdl, step, Some(&rating))?;
+                    Some((now_playing, card))
+                });
                 client.set_profile_card(card);
             }
         }
@@ -252,9 +258,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match client.set_activity() {
             Ok(activity) => {
                 if activity.is_empty() && !currently_playing.is_empty() {
-                    let _ = client.clear_activity();
-                    info!("Cleared activity");
-                    currently_playing = activity;
+                    // Keep `currently_playing` on failure so the next tick tries again.
+                    match client.clear_activity() {
+                        Ok(()) => {
+                            info!("Cleared activity");
+                            currently_playing = activity;
+                        }
+                        Err(err) => {
+                            warn!("Failed to clear activity: {}", err);
+                            // One attempt only; the next tick clears over the new connection.
+                            if let Err(err) = client.reconnect() {
+                                warn!("Failed to reconnect: {}", err);
+                            }
+                        }
+                    }
                 } else if activity != currently_playing {
                     currently_playing = activity;
 
@@ -262,12 +279,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Err(err) => {
-                // TODO: There has to be a better way to check this..
-                if err.to_string() == "content is blacklisted" {
-                    debug!("{}", err);
-                    continue;
-                }
-
                 error!("{}", err);
                 debug!("{:?}", err);
                 retry_with_index(

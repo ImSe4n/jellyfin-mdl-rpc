@@ -38,12 +38,15 @@ pub fn load_stats(path: &str) -> Result<MdlStats, Box<dyn std::error::Error>> {
 }
 
 /// Every card worth showing right now, in rotation order. `playing` is the MDL entry
-/// for what is playing, if it has been found.
+/// for what is playing; until it has been found there are no cards.
 pub fn profile_cards(stats: &MdlStats, playing: Option<&TitleRating>) -> Vec<ProfileCard> {
+    let Some(playing) = playing else {
+        return Vec::new();
+    };
     [
         Some(overview_card(stats)),
         watch_time_card(stats),
-        playing.and_then(|rating| now_playing_card(stats, rating)),
+        now_playing_card(stats, playing),
         countries_card(stats),
     ]
     .into_iter()
@@ -265,13 +268,18 @@ mod tests {
     }
 
     #[test]
+    fn no_cards_for_titles_not_on_mdl() {
+        assert!(profile_cards(&stats(), None).is_empty());
+    }
+
+    #[test]
     fn cards_without_data_are_skipped() {
         let bare = MdlStats {
             show_time: None,
             countries: BTreeMap::new(),
             ..stats()
         };
-        assert_eq!(profile_cards(&bare, None).len(), 1);
+        assert_eq!(profile_cards(&bare, Some(&playing())).len(), 2);
     }
 
     #[test]
