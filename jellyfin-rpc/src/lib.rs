@@ -66,6 +66,29 @@ pub struct ProfileCard {
     pub buttons: Vec<Button>,
 }
 
+/// The show or movie being played, for looking it up on other sites.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NowPlaying {
+    /// Series name for episodes, the item's name for movies.
+    pub title: String,
+    /// For episodes this is the year the episode aired.
+    pub year: Option<i64>,
+}
+
+impl NowPlaying {
+    pub(crate) fn from_item(item: &NowPlayingItem) -> Option<Self> {
+        let title = match item.media_type {
+            MediaType::Episode => item.series_name.clone()?,
+            MediaType::Movie => item.name.clone(),
+            _ => return None,
+        };
+        Some(Self {
+            title,
+            year: item.production_year,
+        })
+    }
+}
+
 impl Client {
     /// Calls the `ClientBuilder::new()` function
     pub fn builder() -> ClientBuilder {
@@ -114,6 +137,11 @@ impl Client {
     /// card is shown, so callers can keep tracking what is playing.
     pub fn set_profile_card(&mut self, card: Option<ProfileCard>) {
         self.profile_card = card;
+    }
+
+    /// The show or movie found by the last `set_activity()`, if it is one.
+    pub fn now_playing(&self) -> Option<NowPlaying> {
+        NowPlaying::from_item(&self.session.as_ref()?.now_playing_item)
     }
 
     /// Gathers information from jellyfin about what is being played and displays it according to the options supplied to the builder.

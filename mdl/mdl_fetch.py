@@ -7,6 +7,10 @@ HTTP clients, so requests go through curl_cffi impersonating Chrome.
 
 Usage: mdl_fetch.py <username> <output.json>
 Exit code is non-zero on any failure; the previous output file is left intact.
+
+       mdl_fetch.py lookup <title> <year|->
+Searches MDL for one drama/movie and prints the matching result as JSON, or
+`null` when no result has that title and year.
 """
 
 import html
@@ -43,6 +47,20 @@ CELL_PATTERNS = {
     "country": re.compile(r'<td class="msv2-i-country">([^<]*)</td>'),
     "score": re.compile(r'<span class="score">([^<]*)</span>'),
 }
+
+
+# One search result: everything from its box up to the next one.
+RESULT_PATTERN = re.compile(r'<div id="mdl-\d+" class="box">(.*?)(?=<div id="mdl-\d+"|$)', re.S)
+RESULT_PATTERNS = {
+    "link": re.compile(r'<h6 class="text-primary title"><a href="(/[^"]+)">([^<]*)</a>'),
+    # "Korean Drama - 2022, 16 episodes" or "Thai Movie - 2024"
+    "meta": re.compile(r'<span class="text-muted">([^<]*?) - (\d{4})'),
+    "score": re.compile(r'<span class="p-l-xs score">([\d.]+)</span>'),
+    "rank": re.compile(r'<div class="ranking[^"]*"><span>#(\d+)</span>'),
+}
+# Episodes carry the year they aired, which can be after the show's premiere year.
+YEAR_TOLERANCE = 1
+MAX_TITLE_CHARS = 200
 
 
 class ParseError(Exception):
@@ -194,6 +212,53 @@ def parse_dramalist(pages: list, username: str) -> dict:
     }
 
 
+def parse_result(block: str):
+    link = RESULT_PATTERNS["link"].search(block)
+    meta = RESULT_PATTERNS["meta"].search(block)
+    if not link or not meta:
+        return None  # people, articles and other non-title results
+    score = RESULT_PATTERNS["score"].search(block)
+    rank = RESULT_PATTERNS["rank"].search(block)
+    return {
+        "title": html.unescape(link.group(2)).strip(),
+        "url": BASE_URL + link.group(1),
+        "kind": html.unescape(meta.group(1)).strip(),
+        "year": int(meta.group(2)),
+        "score": float(score.group(1)) if score else None,
+        "rank": int(rank.group(1)) if rank else None,
+    }
+
+
+def parse_search(page: str) -> list:
+    """Every drama/movie result on a search page, in the site's order."""
+    if "results found for" not in page:
+        raise ParseError("search page has no results header")
+    results = (parse_result(block) for block in RESULT_PATTERN.findall(page))
+    return [result for result in results if result]
+
+
+def normalize_title(title: str) -> str:
+    """'Twenty-Five Twenty-One' and 'twenty five twenty one' compare equal."""
+    return "".join(c for c in title.casefold() if c.isalnum())
+
+
+def pick_match(results: list, title: str, year) -> dict:
+    """First result with the same title and (if known) a year within tolerance."""
+    wanted = normalize_title(title)
+    for result in results:
+        if normalize_title(result["title"]) != wanted:
+            continue
+        if year is None or abs(result["year"] - year) <= YEAR_TOLERANCE:
+            return result
+    return None
+
+
+def lookup(session, title: str, year) -> dict:
+    url = f"{BASE_URL}/search"
+    response = session.get(url, params={"q": title}, timeout=REQUEST_TIMEOUT_SECONDS)
+    return pick_match(parse_search(_check_status(response, "GET", url)), title, year)
+
+
 def build_stats(username: str, profile_page: str, list_pages: list) -> dict:
     return {
         "username": username,
@@ -244,9 +309,50 @@ def write_atomically(path: str, data: dict) -> None:
         raise
 
 
+def parse_lookup_args(args: list):
+    """`<title> <year|->` → (title, year or None); ValueError if malformed."""
+    if len(args) != 2:
+        raise ValueError("expected <title> <year|->")
+    title, year = args[0].strip(), args[1]
+    if not title or len(title) > MAX_TITLE_CHARS:
+        raise ValueError(f"title must be 1-{MAX_TITLE_CHARS} characters")
+    if year == "-":
+        return title, None
+    if not re.fullmatch(r"\d{4}", year):
+        raise ValueError(f"year must be four digits or '-', got {year!r}")
+    return title, int(year)
+
+
+def lookup_main(args: list) -> int:
+    """Print the matching title as JSON, or `null` when nothing matches."""
+    try:
+        title, year = parse_lookup_args(args)
+    except ValueError as error:
+        print(f"usage: mdl_fetch.py lookup <title> <year|->: {error}", file=sys.stderr)
+        return 2
+
+    try:
+        from curl_cffi import requests  # imported here so tests don't need it
+
+        with requests.Session(impersonate="chrome") as session:
+            match = lookup(session, title, year)
+    except Exception as error:  # report every failure to the caller's log
+        print(f"mdl_fetch lookup failed: {error}", file=sys.stderr)
+        return 1
+
+    print(json.dumps(match))
+    return 0
+
+
 def main(argv: list) -> int:
+    if len(argv) > 1 and argv[1] == "lookup":
+        return lookup_main(argv[2:])
     if len(argv) != 3:
-        print("usage: mdl_fetch.py <username> <output.json>", file=sys.stderr)
+        print(
+            "usage: mdl_fetch.py <username> <output.json>\n"
+            "       mdl_fetch.py lookup <title> <year|->",
+            file=sys.stderr,
+        )
         return 2
 
     try:

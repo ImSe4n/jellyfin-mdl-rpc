@@ -22,15 +22,25 @@ pub enum Fetcher {
 }
 
 impl Fetcher {
+    /// The fetcher's command, without a console window popping up on Windows.
     pub fn command(&self) -> Command {
-        match self {
+        let mut command = match self {
             Fetcher::Python { python, script } => {
                 let mut command = Command::new(python);
                 command.arg(script);
                 command
             }
             Fetcher::Exe(path) => Command::new(path),
+        };
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
         }
+
+        command
     }
 
     /// The program that gets launched, for log messages.

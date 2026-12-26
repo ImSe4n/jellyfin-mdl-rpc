@@ -112,7 +112,7 @@ class FakeSession:
         self.post_responses = list(post_responses)
         self.posted_pages = []
 
-    def get(self, url, timeout):
+    def get(self, url, timeout, params=None):
         return FakeResponse(self.get_text)
 
     def post(self, url, json, timeout):
@@ -160,6 +160,87 @@ class UsernameValidationTest(unittest.TestCase):
 
     def test_accepts_normal_username(self):
         self.assertEqual(mdl_fetch.validate_username("ExampleUser"), "ExampleUser")
+
+
+class ParseSearchTest(unittest.TestCase):
+    def test_reads_title_kind_year_score_and_rank(self):
+        results = mdl_fetch.parse_search(read_fixture("search_twenty_five_twenty_one.html"))
+        self.assertEqual(
+            results[0],
+            {
+                "title": "Twenty Five Twenty One",
+                "url": "https://mydramalist.com/695149-twenty-five-twenty-one",
+                "kind": "Korean Drama",
+                "year": 2022,
+                "score": 8.8,
+                "rank": 183,
+            },
+        )
+
+    def test_unrated_and_unranked_results_have_none(self):
+        results = mdl_fetch.parse_search(read_fixture("search_go_ahead.html"))
+        unrated = [r for r in results if r["score"] is None]
+        unranked = [r for r in results if r["rank"] is None]
+        self.assertTrue(unrated)
+        self.assertTrue(unranked)
+
+    def test_titles_are_unescaped(self):
+        results = mdl_fetch.parse_search(read_fixture("search_go_ahead.html"))
+        self.assertIn("Queen's High", [r["title"] for r in results])
+
+    def test_non_search_page_is_rejected(self):
+        with self.assertRaises(mdl_fetch.ParseError):
+            mdl_fetch.parse_search("<title>Just a moment...</title>")
+
+
+class PickMatchTest(unittest.TestCase):
+    def setUp(self):
+        self.results = mdl_fetch.parse_search(
+            read_fixture("search_twenty_five_twenty_one.html")
+        )
+
+    def test_matches_title_ignoring_case_and_punctuation(self):
+        match = mdl_fetch.pick_match(self.results, "twenty-five twenty-one", 2022)
+        self.assertEqual(match["url"], "https://mydramalist.com/695149-twenty-five-twenty-one")
+
+    def test_allows_one_year_of_drift(self):
+        # An episode's year is when it aired, which can be the year after the premiere.
+        self.assertIsNotNone(mdl_fetch.pick_match(self.results, "Twenty Five Twenty One", 2023))
+
+    def test_wrong_year_is_no_match(self):
+        self.assertIsNone(mdl_fetch.pick_match(self.results, "Twenty Five Twenty One", 2015))
+
+    def test_missing_year_still_matches_title(self):
+        self.assertIsNotNone(mdl_fetch.pick_match(self.results, "Twenty Five Twenty One", None))
+
+    def test_partial_title_is_no_match(self):
+        self.assertIsNone(mdl_fetch.pick_match(self.results, "Twenty Five", 2022))
+
+
+class LookupTest(unittest.TestCase):
+    def test_searches_and_returns_the_match(self):
+        session = FakeSession(read_fixture("search_go_ahead.html"), [])
+        match = mdl_fetch.lookup(session, "Go Ahead", 2020)
+        self.assertEqual(match["score"], 8.8)
+        self.assertEqual(match["kind"], "Chinese Drama")
+
+    def test_parses_title_and_year_args(self):
+        self.assertEqual(mdl_fetch.parse_lookup_args(["Go Ahead", "2020"]), ("Go Ahead", 2020))
+        self.assertEqual(mdl_fetch.parse_lookup_args(["Go Ahead", "-"]), ("Go Ahead", None))
+
+    def test_rejects_bad_args(self):
+        for bad in [[], ["Go Ahead"], ["", "2020"], ["Go Ahead", "20"], ["x" * 201, "-"]]:
+            with self.assertRaises(ValueError):
+                mdl_fetch.parse_lookup_args(bad)
+
+    def test_bad_args_exit_with_usage(self):
+        self.assertEqual(mdl_fetch.main(["mdl_fetch.py", "lookup", "Go Ahead"]), 2)
+
+    def test_http_error_fails(self):
+        session = FakeSession("", [])
+        session.get = lambda url, params, timeout: FakeResponse("", 403)
+        with self.assertRaises(RuntimeError):
+            mdl_fetch.lookup(session, "Go Ahead", 2020)
 
 
 if __name__ == "__main__":

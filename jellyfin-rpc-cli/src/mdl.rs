@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 mod cards;
 pub mod fetcher;
+mod lookup;
 pub use cards::{load_stats, profile_cards};
 pub use fetcher::Fetcher;
+pub use lookup::{Lookups, TitleRating};
 
 /// Presence is pushed every loop tick anyway, so this only guards against a card
 /// flickering past before anyone can read it.
@@ -94,13 +96,6 @@ pub fn spawn_refresher(config: MdlConfig) {
 fn run_fetch(config: &MdlConfig) {
     let mut command = config.fetcher.command();
     command.arg(&config.username).arg(&config.stats_file);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
 
     match command.output() {
         Ok(output) if output.status.success() => {

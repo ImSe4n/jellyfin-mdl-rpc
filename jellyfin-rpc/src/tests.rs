@@ -71,3 +71,44 @@ fn untimed_start_keeps_running_for_same_item_and_state() {
     let other = untimed_start(Some(same), "other:paused".to_string(), 200);
     assert_eq!(other.1, 200);
 }
+
+fn item(json: serde_json::Value) -> crate::jellyfin::NowPlayingItem {
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn now_playing_episode_uses_series_name() {
+    let playing = crate::NowPlaying::from_item(&item(serde_json::json!({
+        "Name": "Episode 3", "Type": "Episode", "Id": "1",
+        "SeriesName": "Twenty-Five Twenty-One", "ProductionYear": 2022
+    })));
+    assert_eq!(
+        playing,
+        Some(crate::NowPlaying {
+            title: "Twenty-Five Twenty-One".to_string(),
+            year: Some(2022),
+        })
+    );
+}
+
+#[test]
+fn now_playing_movie_uses_its_name() {
+    let playing = crate::NowPlaying::from_item(&item(serde_json::json!({
+        "Name": "Love Tech", "Type": "Movie", "Id": "1"
+    })));
+    assert_eq!(
+        playing,
+        Some(crate::NowPlaying {
+            title: "Love Tech".to_string(),
+            year: None,
+        })
+    );
+}
+
+#[test]
+fn now_playing_is_none_for_music_and_unnamed_series() {
+    let music = item(serde_json::json!({ "Name": "Song", "Type": "Audio", "Id": "1" }));
+    assert_eq!(crate::NowPlaying::from_item(&music), None);
+    let unnamed = item(serde_json::json!({ "Name": "Episode 1", "Type": "Episode", "Id": "1" }));
+    assert_eq!(crate::NowPlaying::from_item(&unnamed), None);
+}

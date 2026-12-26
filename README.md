@@ -19,10 +19,11 @@ The cards rotate in this order while something is playing:
 | Now playing | The normal Jellyfin card: title, episode, time bar, poster |
 | Overview | `MyDramaList · YourName` / `43 completed · 1 watching · 80 planned` |
 | Watch time | `Watched 28d 10h 28m of dramas` / `728 episodes · 42 shows · 2 movies (3h 57m)` |
-| Ratings | `Average rating 8.4/10` / `Top rated (10.0/10): Some Drama +2 more` |
+| MDL rating | `Twenty Five Twenty One · 8.8/10 on MDL` / `Korean Drama · 2022 · Ranked #183` |
 | Countries | `Completed by country` / `South Korea: 30 · Japan: 8 · China: 5` |
 
-A card with nothing to show (for example, no rated dramas yet) gets skipped. The
+A card with nothing to show gets skipped. The MDL rating card only shows once the
+playing show or movie is found on MDL by exact title and year (one search per title). The
 MDL cards keep the poster, the time bar, and the paused badge from the media you're
 watching. Hovering the poster shows the media title.
 
