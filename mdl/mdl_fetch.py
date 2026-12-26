@@ -53,11 +53,14 @@ CELL_PATTERNS = {
 RESULT_PATTERN = re.compile(r'<div id="mdl-\d+" class="box">(.*?)(?=<div id="mdl-\d+"|$)', re.S)
 RESULT_PATTERNS = {
     "link": re.compile(r'<h6 class="text-primary title"><a href="(/[^"]+)">([^<]*)</a>'),
-    # "Korean Drama - 2022, 16 episodes" or "Thai Movie - 2024"
-    "meta": re.compile(r'<span class="text-muted">([^<]*?) - (\d{4})'),
+    # "Korean Drama - 2022, 16 episodes" or "Thai Movie - 2024"; MDL sometimes breaks
+    # the line before the year.
+    "meta": re.compile(r'<span class="text-muted">([^<]*?)\s+-\s+(\d{4})'),
     "score": re.compile(r'<span class="p-l-xs score">([\d.]+)</span>'),
     "rank": re.compile(r'<div class="ranking[^"]*"><span>#(\d+)</span>'),
 }
+# Shows and movies link to "/<id>-<name>"; people and articles don't.
+TITLE_LINK_PATTERN = re.compile(r'<h6 class="text-primary title"><a href="/\d+-')
 # Episodes carry the year they aired, which can be after the show's premiere year.
 YEAR_TOLERANCE = 1
 MAX_TITLE_CHARS = 200
@@ -233,8 +236,12 @@ def parse_search(page: str) -> list:
     """Every drama/movie result on a search page, in the site's order."""
     if "results found for" not in page:
         raise ParseError("search page has no results header")
-    results = (parse_result(block) for block in RESULT_PATTERN.findall(page))
-    return [result for result in results if result]
+    parsed = (parse_result(block) for block in RESULT_PATTERN.findall(page))
+    results = [result for result in parsed if result]
+    if not results and TITLE_LINK_PATTERN.search(page):
+        # Otherwise a layout change on MDL looks the same as "not on MDL".
+        raise ParseError("search page lists titles, but none could be read")
+    return results
 
 
 def normalize_title(title: str) -> str:

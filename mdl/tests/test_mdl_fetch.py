@@ -192,6 +192,35 @@ class ParseSearchTest(unittest.TestCase):
         with self.assertRaises(mdl_fetch.ParseError):
             mdl_fetch.parse_search("<title>Just a moment...</title>")
 
+    def test_reads_results_with_a_line_break_before_the_year(self):
+        results = mdl_fetch.parse_search(
+            read_fixture("search_sunshine_through_the_rain.html")
+        )
+        self.assertEqual(
+            results[0],
+            {
+                "title": "Sunshine through the Rain",
+                "url": "https://mydramalist.com/760711-solar-rain-today",
+                "kind": "Chinese Drama",
+                "year": 2026,
+                "score": 9.0,
+                "rank": 52,
+            },
+        )
+        self.assertEqual(len(results), 3)
+
+    def test_titles_that_cannot_be_read_are_an_error(self):
+        page = read_fixture("search_sunshine_through_the_rain.html")
+        with self.assertRaises(mdl_fetch.ParseError):
+            mdl_fetch.parse_search(page.replace("text-muted", "renamed"))
+
+    def test_no_titles_at_all_is_not_an_error(self):
+        page = (
+            '<p>1 results found for: <strong>x</strong></p><div id="mdl-5" class="box">'
+            '<h6 class="text-primary title"><a href="/people/5-someone">Someone</a></h6></div>'
+        )
+        self.assertEqual(mdl_fetch.parse_search(page), [])
+
 
 class PickMatchTest(unittest.TestCase):
     def setUp(self):
