@@ -1,0 +1,19 @@
+[Unit]
+Description=Watch with me helper for Jellyfin
+Wants=network-online.target
+After=network-online.target tailscaled.service jellyfin.service
+
+[Service]
+User=sean
+WorkingDirectory=/home/sean/jellyfin-mdl-rpc/helper
+ExecStart=/usr/bin/node src/main.js
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/sean/.config/watch-helper
+
+[Install]
+WantedBy=multi-user.target
