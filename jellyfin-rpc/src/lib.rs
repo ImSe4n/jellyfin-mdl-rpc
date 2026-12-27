@@ -54,6 +54,7 @@ pub struct Client {
     profile_card: Option<(NowPlaying, ProfileCard)>,
     /// Shown before Jellyfin's links, paired with its title like `profile_card`.
     lead_button: Option<(NowPlaying, Button)>,
+    watch_party: Option<WatchParty>,
     /// When the current paused/untimed stretch began, keyed by item and state, so the
     /// elapsed counter keeps running across card switches instead of restarting.
     untimed_since: Option<(String, i64)>,
@@ -72,6 +73,14 @@ pub struct ProfileCard {
     pub image_text: Option<String>,
     /// Discord shows at most two buttons; any extra are ignored.
     pub buttons: Vec<Button>,
+}
+
+/// A group watch that others can join from Discord.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WatchParty {
+    /// Takes the first of Discord's two button slots on every card.
+    pub button: Button,
+    pub guests: u32,
 }
 
 /// The show or movie being played, for looking it up on other sites.
@@ -162,6 +171,11 @@ impl Client {
     /// activity. It is only used while the title it was made for is playing.
     pub fn set_lead_button(&mut self, button: Option<(NowPlaying, Button)>) {
         self.lead_button = button;
+    }
+
+    /// Sets (or with `None`, removes) the watch party to offer while something is playing.
+    pub fn set_watch_party(&mut self, party: Option<WatchParty>) {
+        self.watch_party = party;
     }
 
     /// The show or movie found by the last `set_activity()`, if it is one.
@@ -304,6 +318,10 @@ impl Client {
                 state += "‎‎‎";
             }
 
+            if let Some(party) = &self.watch_party {
+                state = with_friends(&state, party.guests);
+            }
+
             let mut details = self.get_details();
 
             if details.len() > 128 {
@@ -341,7 +359,12 @@ impl Client {
             // The profile card keeps the media's image, time bar and paused badge.
             let profile_activity =
                 card_for_item(self.profile_card.as_ref(), &session.now_playing_item).map(|card| {
-                    Self::profile_card_activity(card, assets.clone(), timestamps.clone())
+                    Self::profile_card_activity(
+                        card,
+                        assets.clone(),
+                        timestamps.clone(),
+                        self.watch_party.as_ref(),
+                    )
                 });
 
             activity = activity
@@ -363,6 +386,7 @@ impl Client {
         card: &'a ProfileCard,
         media_assets: Assets<'a>,
         media_timestamps: Timestamps,
+        party: Option<&'a WatchParty>,
     ) -> Activity<'a> {
         let assets = match &card.image_text {
             Some(image_text) => media_assets.large_text(image_text),
@@ -376,14 +400,15 @@ impl Client {
             .assets(assets)
             .timestamps(media_timestamps);
 
-        if !card.buttons.is_empty() {
-            activity = activity.buttons(
-                card.buttons
-                    .iter()
-                    .take(2)
-                    .map(|b| ActButton::new(&b.name, &b.url))
-                    .collect(),
-            );
+        let buttons: Vec<ActButton> = party
+            .map(|party| &party.button)
+            .into_iter()
+            .chain(&card.buttons)
+            .take(2)
+            .map(|b| ActButton::new(&b.name, &b.url))
+            .collect();
+        if !buttons.is_empty() {
+            activity = activity.buttons(buttons);
         }
 
         activity
@@ -443,7 +468,7 @@ impl Client {
         }
     }
 
-    /// At most two buttons. The links on offer are the lead button (if it was made for
+    /// At most two buttons, starting with the watch party's. The links on offer are the lead button (if it was made for
     /// this title), then Jellyfin's own; custom "dynamic" buttons take them in order.
     fn get_buttons(&self) -> Option<Vec<Button>> {
         let item = &self.session.as_ref()?.now_playing_item;
@@ -463,7 +488,7 @@ impl Client {
             .map(|eu| Button::new(eu.name.clone(), eu.url.clone()));
         let mut links = lead.into_iter().chain(jellyfin_links);
 
-        let buttons: Vec<Button> = match &self.buttons {
+        let own_buttons: Vec<Button> = match &self.buttons {
             None => links.take(2).collect(),
             Some(custom) => custom
                 .iter()
@@ -477,6 +502,8 @@ impl Client {
                 .take(2)
                 .collect(),
         };
+        let party_button = self.watch_party.as_ref().map(|party| party.button.clone());
+        let buttons: Vec<Button> = party_button.into_iter().chain(own_buttons).take(2).collect();
         (!buttons.is_empty()).then_some(buttons)
     }
 
@@ -943,6 +970,18 @@ impl Client {
             }
         }
     }
+}
+
+/// Adds "with N friends" to a card's second line, shortening the line if needed so the
+/// result fits in Discord's 128 characters.
+fn with_friends(state: &str, guests: u32) -> String {
+    let suffix = match guests {
+        0 => return state.to_string(),
+        1 => " · with 1 friend".to_string(),
+        _ => format!(" · with {guests} friends"),
+    };
+    let room = 128 - suffix.chars().count();
+    state.chars().take(room).collect::<String>() + &suffix
 }
 
 pub struct EpisodeDisplayOptions {
@@ -1535,6 +1574,7 @@ impl ClientBuilder {
             large_image_text: self.large_image_text,
             profile_card: None,
             lead_button: None,
+            watch_party: None,
             untimed_since: None,
         })
     }

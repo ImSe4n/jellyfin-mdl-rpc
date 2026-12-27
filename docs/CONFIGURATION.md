@@ -182,6 +182,23 @@ says how long the wait is. After a fetch succeeds, the normal schedule resumes.
 
 To turn the MDL cards off, delete the whole `mdl` section.
 
+### "Watch with me" button (optional)
+
+Shows a **Watch with me** button on every card while you're in a SyncPlay group, so
+friends can join from Discord. It needs the watch helper running on your server.
+
+```json
+"watch_together": {
+    "helper": "http://YOUR_SERVER:8098",
+    "secret": "YOUR_HELPER_SECRET"
+}
+```
+
+Put it at the top level, next to `jellyfin`. Discord allows two buttons, so this one
+takes the first slot and the card's own first button keeps the second. If the helper
+can't be reached, the button disappears and everything else keeps working. Anyone who can
+see your Discord status can click it.
+
 ## 5. A complete example
 
 ```json

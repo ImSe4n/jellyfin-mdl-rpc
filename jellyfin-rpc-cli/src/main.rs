@@ -15,6 +15,7 @@ mod config;
 mod mdl;
 #[cfg(feature = "updates")]
 mod updates;
+mod watch;
 
 /*
     TODO: Comments
@@ -227,6 +228,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let lookups = mdl_config
         .as_ref()
         .map(|mdl| Lookups::new(mdl.fetcher.clone()));
+    let watcher = conf.watch_together.map(|config| {
+        info!("\"Watch with me\" button enabled");
+        watch::spawn_watcher(config)
+    });
     let mut step = 0;
 
     let mut currently_playing = String::new();
@@ -258,6 +263,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
                 client.set_profile_card(card);
             }
+        }
+
+        if let Some(watcher) = &watcher {
+            client.set_watch_party(watcher.party());
         }
 
         match client.set_activity() {
