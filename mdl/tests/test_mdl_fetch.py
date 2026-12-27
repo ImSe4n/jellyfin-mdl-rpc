@@ -242,6 +242,11 @@ class PickMatchTest(unittest.TestCase):
     def test_missing_year_still_matches_title(self):
         self.assertIsNotNone(mdl_fetch.pick_match(self.results, "Twenty Five Twenty One", None))
 
+    def test_ampersand_equals_and(self):
+        results = [{"title": "Lighter & Princess", "year": 2022}]
+        match = mdl_fetch.pick_match(results, "Lighter and Princess", 2022)
+        self.assertEqual(match, results[0])
+
     def test_partial_title_is_no_match(self):
         self.assertIsNone(mdl_fetch.pick_match(self.results, "Twenty Five", 2022))
 

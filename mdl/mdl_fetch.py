@@ -245,8 +245,8 @@ def parse_search(page: str) -> list:
 
 
 def normalize_title(title: str) -> str:
-    """'Twenty-Five Twenty-One' and 'twenty five twenty one' compare equal."""
-    return "".join(c for c in title.casefold() if c.isalnum())
+    """Ignores case, spaces and punctuation, and treats '&' as 'and'."""
+    return "".join(c for c in title.casefold().replace("&", "and") if c.isalnum())
 
 
 def pick_match(results: list, title: str, year) -> dict:

@@ -85,6 +85,11 @@ fn card_with_buttons(
     }
 }
 
+/// Links to the playing title's MDL page.
+pub fn title_button(playing: &TitleRating) -> Button {
+    Button::new("View on MDL".to_string(), playing.url.clone())
+}
+
 fn profile_button(stats: &MdlStats) -> Button {
     Button::new("MDL Profile".to_string(), stats.profile_url.clone())
 }
@@ -136,7 +141,7 @@ fn now_playing_card(stats: &MdlStats, playing: &TitleRating) -> Option<ProfileCa
         state,
         None,
         vec![
-            Button::new("View on MDL".to_string(), playing.url.clone()),
+            title_button(playing),
             profile_button(stats),
         ],
     ))

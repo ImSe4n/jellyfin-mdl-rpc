@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 mod cards;
 pub mod fetcher;
 mod lookup;
-pub use cards::{load_stats, profile_cards};
+pub use cards::{load_stats, profile_cards, title_button};
 pub use fetcher::Fetcher;
 pub use lookup::{Lookups, TitleRating};
 

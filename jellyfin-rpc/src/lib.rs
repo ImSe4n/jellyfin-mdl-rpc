@@ -7,7 +7,7 @@ use discord_rich_presence::{
 };
 pub use error::JfError;
 pub use jellyfin::{Button, MediaType};
-use jellyfin::{ExternalUrl, NowPlayingItem, PlayTime, RawSession, Session, VirtualFolder};
+use jellyfin::{NowPlayingItem, PlayTime, RawSession, Session, VirtualFolder};
 use log::{debug, warn};
 use reqwest::header::{HeaderMap, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,8 @@ pub struct Client {
     large_image_text: String,
     /// Kept with the title it was made for, so it can't appear on any other.
     profile_card: Option<(NowPlaying, ProfileCard)>,
+    /// Shown before Jellyfin's links, paired with its title like `profile_card`.
+    lead_button: Option<(NowPlaying, Button)>,
     /// When the current paused/untimed stretch began, keyed by item and state, so the
     /// elapsed counter keeps running across card switches instead of restarting.
     untimed_since: Option<(String, i64)>,
@@ -154,6 +156,12 @@ impl Client {
     /// card is shown, so callers can keep tracking what is playing.
     pub fn set_profile_card(&mut self, card: Option<(NowPlaying, ProfileCard)>) {
         self.profile_card = card;
+    }
+
+    /// Sets (or with `None`, removes) a link to offer before Jellyfin's own on the media
+    /// activity. It is only used while the title it was made for is playing.
+    pub fn set_lead_button(&mut self, button: Option<(NowPlaying, Button)>) {
+        self.lead_button = button;
     }
 
     /// The show or movie found by the last `set_activity()`, if it is one.
@@ -435,70 +443,41 @@ impl Client {
         }
     }
 
+    /// At most two buttons. The links on offer are the lead button (if it was made for
+    /// this title), then Jellyfin's own; custom "dynamic" buttons take them in order.
     fn get_buttons(&self) -> Option<Vec<Button>> {
-        let session = self.session.as_ref()?;
+        let item = &self.session.as_ref()?.now_playing_item;
 
-        let mut activity_buttons: Vec<Button> = Vec::new();
+        let lead = self
+            .lead_button
+            .as_ref()
+            .filter(|(playing, _)| NowPlaying::from_item(item).as_ref() == Some(playing))
+            .map(|(_, button)| button.clone());
+        let jellyfin_links = item
+            .external_urls
+            .iter()
+            .flatten()
+            .filter(|eu| {
+                !eu.url.starts_with("http://localhost") && !eu.url.starts_with("https://localhost")
+            })
+            .map(|eu| Button::new(eu.name.clone(), eu.url.clone()));
+        let mut links = lead.into_iter().chain(jellyfin_links);
 
-        if let (Some(ext_urls), Some(buttons)) = (
-            &session.now_playing_item.external_urls,
-            self.buttons.as_ref(),
-        ) {
-            let ext_urls: Vec<&ExternalUrl> = ext_urls
+        let buttons: Vec<Button> = match &self.buttons {
+            None => links.take(2).collect(),
+            Some(custom) => custom
                 .iter()
-                .filter(|eu| {
-                    !eu.url.starts_with("http://localhost")
-                        && !eu.url.starts_with("https://localhost")
-                })
-                .collect();
-            let mut i = 0;
-            for button in buttons {
-                if activity_buttons.len() == 2 {
-                    break;
-                }
-
-                if button.is_dynamic() {
-                    if ext_urls.len() > i {
-                        activity_buttons.push(Button::new(
-                            ext_urls[i].name.clone(),
-                            ext_urls[i].url.clone(),
-                        ));
-                        i += 1;
+                .filter_map(|button| {
+                    if button.is_dynamic() {
+                        links.next()
+                    } else {
+                        Some(button.clone())
                     }
-                } else {
-                    activity_buttons.push(button.clone())
-                }
-            }
-            return Some(activity_buttons);
-        } else if let Some(buttons) = self.buttons.as_ref() {
-            for button in buttons {
-                if activity_buttons.len() == 2 {
-                    break;
-                }
-
-                if !button.is_dynamic() {
-                    activity_buttons.push(button.clone())
-                }
-            }
-            return Some(activity_buttons);
-        } else if let Some(ext_urls) = &session.now_playing_item.external_urls {
-            let ext_urls: Vec<&ExternalUrl> = ext_urls
-                .iter()
-                .filter(|eu| {
-                    !eu.url.starts_with("http://localhost")
-                        && !eu.url.starts_with("https://localhost")
                 })
-                .collect();
-            for ext_url in ext_urls {
-                if activity_buttons.len() == 2 {
-                    break;
-                }
-
-                activity_buttons.push(Button::new(ext_url.name.clone(), ext_url.url.clone()))
-            }
-            return Some(activity_buttons);
-        }
-        None
+                .take(2)
+                .collect(),
+        };
+        (!buttons.is_empty()).then_some(buttons)
     }
 
     fn get_image(&self) -> JfResult<Url> {
@@ -1555,6 +1534,7 @@ impl ClientBuilder {
             },
             large_image_text: self.large_image_text,
             profile_card: None,
+            lead_button: None,
             untimed_since: None,
         })
     }

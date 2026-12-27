@@ -74,8 +74,9 @@ covers the display templates in more detail.
 - `discord.show_paused`: keep showing your status while paused. Defaults to `true`.
 - `discord.application_id`: only change this if you've made your own Discord app.
   Leave it out to use the default.
-- `discord.buttons`: custom buttons for the **now-playing** card. The MDL cards
-  always use their own two buttons.
+- `discord.buttons`: custom buttons for the **now-playing** card. Without it, you get
+  **View on MDL** first when the title is on MDL, then Jellyfin's links, such as IMDb
+  and TMDB, up to two buttons. The MDL cards always use their own two buttons.
 - `images`: posters need a public URL that Discord can load. `litterbox_images`
   needs no account. `imgur_images` needs an Imgur `client_id` in an `"imgur"`
   section. With images off, the cards still work, just without a poster.
